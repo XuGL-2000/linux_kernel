@@ -6,14 +6,11 @@
 #include <sys/ioctl.h>
 #include <stdint.h>
 
-#define DEV   "/dev/ringbuf"
+#include "ringbuf_ioctl.h"   /* 与驱动共用同一份 DEVICE_NAME / RBUF_* 命令号 */
+
+#define DEV   "/dev/" DEVICE_NAME
 #define CHUNK (64 * 1024)          /* 64KB 块 */
 #define TOTAL (8 * 1024 * 1024)    /* 写入 8MB，远超 4MB 容量，强制多次环绕 */
-
-#define RBUF_GETSIZE  _IOR('r', 1, int)
-#define RBUF_GETUSED  _IOR('r', 2, int)
-#define RBUF_GETFREE  _IOR('r', 3, int)
-#define RBUF_CLEAR    _IO('r', 4)
 
 int main(void)
 {

@@ -5,11 +5,9 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 
-#define DEVICE_PATH "/dev/hello"
+#include "chardev_ioctl.h"   /* 与驱动共用同一份 DEVICE_NAME / ioctl 号 */
 
-/* 必须和驱动里的定义保持一致 */
-#define HELLO_IOCTL_CLEAR    _IO('h', 1)
-#define HELLO_IOCTL_GETSIZE  _IOR('h', 2, int)
+#define DEVICE_PATH "/dev/" DEVICE_NAME
 
 int main(void)
 {

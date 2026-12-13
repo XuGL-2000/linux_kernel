@@ -5,8 +5,7 @@
 #include <sys/socket.h>
 #include <linux/netlink.h>
 
-#define NETLINK_TEST 31
-#define MAX_PAYLOAD 1024
+#include "netlink_proto.h"   /* NETLINK_TEST / MAX_PAYLOAD，与内核侧共用 */
 
 int main(void)
 {

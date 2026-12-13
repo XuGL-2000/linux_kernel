@@ -10,15 +10,11 @@
 #include <linux/string.h>
 #include <linux/ioctl.h>
 
-#define DEVICE_NAME "ringbuf"
+#include "ringbuf_ioctl.h"   /* DEVICE_NAME 与 RBUF_* 命令号 */
+
 #define CLASS_NAME  "ringbuf_class"
 #define RING_SIZE   (4 * 1024 * 1024)   /* 4MB */
 #define RBUF_MAJOR  121
-
-#define RBUF_GETSIZE  _IOR('r', 1, int)   /* 总容量 */
-#define RBUF_GETUSED  _IOR('r', 2, int)   /* 已用字节数 */
-#define RBUF_GETFREE  _IOR('r', 3, int)   /* 剩余空间 */
-#define RBUF_CLEAR    _IO('r', 4)         /* 清空 */
 
 static dev_t dev_num;
 static struct cdev rbuf_cdev;

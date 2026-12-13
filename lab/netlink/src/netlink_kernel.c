@@ -9,7 +9,7 @@
 #include <linux/sched.h>
 #include <linux/nsproxy.h>
 
-#define NETLINK_TEST 31   /* 自定义 netlink 协议号（0-31，31 用于实验） */
+#include "netlink_proto.h"   /* NETLINK_TEST 协议号，与用户态共用 */
 
 static struct sock *nl_sk = NULL;
 static struct timer_list notify_timer;

@@ -10,14 +10,10 @@
 #include <linux/string.h>
 #include <linux/ioctl.h>
 
-#define DEVICE_NAME "hello"
+#include "chardev_ioctl.h"   /* DEVICE_NAME / HELLO_MAJOR / ioctl 命令号 */
+
 #define CLASS_NAME  "hello_class"
 #define BUFFER_SIZE 1024
-#define HELLO_MAJOR 120   /* 固定主设备号（120-127 本地实验区间，120 当前空闲） */
-
-/* ioctl 命令号：'h' 是魔数，避免和其他驱动冲突 */
-#define HELLO_IOCTL_CLEAR    _IO('h', 1)        /* 清空内核缓冲区 */
-#define HELLO_IOCTL_GETSIZE  _IOR('h', 2, int)  /* 读取当前缓冲区长度 */
 
 static dev_t dev_num;                  /* 设备号（主+次） */
 static struct cdev hello_cdev;         /* 字符设备结构 */
