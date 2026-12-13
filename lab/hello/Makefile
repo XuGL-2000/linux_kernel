@@ -1,4 +1,5 @@
-# hello 模块：源码在 src/，共享头文件在 inc/，产物进 output/hello/
+# hello 模块：源码在 src/，共享头文件在 inc/
+# 只把可交付产物（.ko / .so*）挪到 output/，中间文件留给增量编译
 MODNAME := hello
 OUTDIR  ?= $(CURDIR)/../output/$(MODNAME)
 
@@ -10,9 +11,18 @@ KDIR := /lib/modules/$(shell uname -r)/build
 
 all:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
-	@mkdir -p $(OUTDIR) && mv -f $(MODNAME).ko $(OUTDIR)/
-	@echo "  -> $(OUTDIR)/$(MODNAME).ko"
+	@$(MAKE) --no-print-directory collect
+
+collect:
+	@mkdir -p $(OUTDIR)
+	@mv -f *.ko  $(OUTDIR)/ 2>/dev/null || true
+	@mv -f *.so* $(OUTDIR)/ 2>/dev/null || true
+	@echo "  -> $(OUTDIR)"
+	@ls -1 $(OUTDIR) | sed 's/^/       /'
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) clean
-	rm -f src/*.o src/.*.cmd $(OUTDIR)/$(MODNAME).ko
+	rm -f src/*.o src/.*.cmd
+	rm -f $(OUTDIR)/*.ko $(OUTDIR)/*.so $(OUTDIR)/*.so.*
+
+.PHONY: all collect clean

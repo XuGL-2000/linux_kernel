@@ -28,7 +28,11 @@ int main(void)
 
     /* 1) 简单往返 */
     const char *msg = "hello ring buffer";
-    write(fd, msg, strlen(msg));
+    ssize_t w = write(fd, msg, strlen(msg));
+    if (w != (ssize_t)strlen(msg)) {
+        perror("[user] write");
+        return 1;
+    }
     char small[64] = {0};
     int n = read(fd, small, sizeof(small) - 1);
     printf("[user] roundtrip: '%s' (%d bytes)\n", small, n);
