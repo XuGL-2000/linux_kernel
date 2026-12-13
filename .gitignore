@@ -30,6 +30,6 @@ modules.order
 .profile
 
 # ---- 用户态编译产物（make 生成的可执行文件，无扩展名）----
-lab/*/userapp
-lab/*/netlink_user
-lab/*/ringtest
+
+# ---- 统一构建产物目录 ----
+output/
