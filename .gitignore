@@ -28,3 +28,8 @@ modules.order
 # ---- 系统默认 dotfile ----
 .bash_logout
 .profile
+
+# ---- 用户态编译产物（make 生成的可执行文件，无扩展名）----
+lab-src/chardev/userapp
+lab-src/netlink/netlink_user
+lab-src/ringbuf/ringtest
