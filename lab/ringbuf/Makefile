@@ -13,6 +13,7 @@ all:
 	@mkdir -p $(OUTDIR)
 	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
 	gcc -O2 -Wall -o $(OUTDIR)/ringtest src/ringtest.c -Iinc
+	gcc -O2 -Wall -o $(OUTDIR)/ringpoll src/ringpoll.c -Iinc
 	@$(MAKE) --no-print-directory collect
 
 collect:
@@ -25,6 +26,6 @@ collect:
 clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) clean
 	rm -f src/*.o src/.*.cmd
-	rm -f $(OUTDIR)/*.ko $(OUTDIR)/*.so $(OUTDIR)/*.so.* $(OUTDIR)/ringtest
+	rm -f $(OUTDIR)/*.ko $(OUTDIR)/*.so $(OUTDIR)/*.so.* $(OUTDIR)/ringtest $(OUTDIR)/ringpoll
 
 .PHONY: all collect clean

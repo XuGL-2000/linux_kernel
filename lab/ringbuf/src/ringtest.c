@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <stdint.h>
+#include <errno.h>
 
 #include "ringbuf_ioctl.h"   /* 与驱动共用同一份 DEVICE_NAME / RBUF_* 命令号 */
 
@@ -16,7 +17,7 @@ int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
 
-    int fd = open(DEV, O_RDWR);
+    int fd = open(DEV, O_RDWR | O_NONBLOCK);   /* 单线程自己生产自己消费，不能阻塞 */
     if (fd < 0) {
         perror("open /dev/ringbuf");
         return 1;
@@ -55,16 +56,18 @@ int main(void)
             written += wn;
             continue;
         }
-        if (wn < 0) {
+        if (wn < 0 && errno != EAGAIN) {
             perror("write");
             return 1;
         }
-        /* wn == 0：缓冲区满，读出一段腾空间 */
+        /* 写不进去（O_NONBLOCK 下是 -EAGAIN）：读出一段腾空间 */
         ssize_t rn = read(fd, rbuf, CHUNK);
-        if (rn <= 0) {
+        if (rn < 0 && errno != EAGAIN) {
             perror("read");
             return 1;
         }
+        if (rn <= 0)
+            continue;
         for (i = 0; i < (size_t)rn; i++) {
             if (rbuf[i] != (uint8_t)(expect & 0xFF)) {
                 printf("[user] MISMATCH at byte %zu: got %u, expected %u\n",
@@ -79,7 +82,13 @@ int main(void)
     /* 3) 排空剩余数据并校验 */
     for (;;) {
         ssize_t rn = read(fd, rbuf, CHUNK);
-        if (rn <= 0)
+        if (rn < 0) {
+            if (errno == EAGAIN)
+                break;                  /* 读空了 */
+            perror("read");
+            return 1;
+        }
+        if (rn == 0)
             break;
         size_t i;
         for (i = 0; i < (size_t)rn; i++) {

@@ -1,3 +1,17 @@
+/*
+ * ringbuf.c -- 4 MB 环形缓冲区字符设备
+ *
+ * 语义（跟 kfifo / pipe 保持一致）：
+ *   - 空时读：非阻塞 O_NONBLOCK 返回 -EAGAIN；阻塞模式睡在 rbuf_rq 上等数据
+ *   - 满时写：非阻塞返回 -EAGAIN；阻塞模式睡在 rbuf_wq 上等空间
+ *   - 支持 poll()/select()/epoll()：有数据 POLLIN，有空间 POLLOUT
+ *   - 满时不覆盖旧数据（生产者-消费者语义，不是"最新优先"日志）
+ *
+ * 数据布局：
+ *   head        写指针（下一个要写的字节位置）
+ *   used        当前有效字节数
+ *   读指针      (head + ring_size - used) % ring_size，不单独存
+ */
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
@@ -9,6 +23,9 @@
 #include <linux/vmalloc.h>
 #include <linux/string.h>
 #include <linux/ioctl.h>
+#include <linux/wait.h>
+#include <linux/poll.h>
+#include <linux/sched.h>
 
 #include "ringbuf_ioctl.h"   /* DEVICE_NAME 与 RBUF_* 命令号 */
 
@@ -27,6 +44,8 @@ static size_t head;                 /* 写指针 */
 static size_t used;                 /* 已用字节数 */
 
 static struct mutex rbuf_mutex;
+static wait_queue_head_t rbuf_rq;   /* 可读等待队列（有数据就唤醒） */
+static wait_queue_head_t rbuf_wq;   /* 可写等待队列（腾出空间就唤醒） */
 
 static int rbuf_open(struct inode *inode, struct file *file)
 {
@@ -40,83 +59,134 @@ static int rbuf_release(struct inode *inode, struct file *file)
     return 0;
 }
 
-/* 读：从读指针（head-used）取走数据，返回实际读取字节数 */
+/*
+ * 读：从最旧数据开始取。空则阻塞等待（除非 O_NONBLOCK）。
+ * 注意第二段拷贝若失败，第一段已经进用户空间了，按"已拷贝字节数"返回，
+ * 否则调用方会重复读同一段数据。
+ */
 static ssize_t rbuf_read(struct file *file, char __user *ubuf, size_t count, loff_t *ppos)
 {
     ssize_t ret;
-    size_t to_read, tail, first;
+    size_t tail, first, done = 0;
+    bool nonblock = (file->f_flags & O_NONBLOCK);
 
     if (mutex_lock_interruptible(&rbuf_mutex))
         return -ERESTARTSYS;
 
-    to_read = min(count, used);
-    if (to_read == 0) {
-        ret = 0;               /* 缓冲区空，返回 0（无数据） */
-        goto out;
+    while (used == 0) {
+        mutex_unlock(&rbuf_mutex);
+        if (nonblock)
+            return -EAGAIN;
+        if (wait_event_interruptible(rbuf_rq, READ_ONCE(used) > 0))
+            return -ERESTARTSYS;
+        if (mutex_lock_interruptible(&rbuf_mutex))
+            return -ERESTARTSYS;
     }
 
-    tail = (head + ring_size - used) % ring_size;   /* 读指针 = 最旧数据的位置 */
-    first = min(to_read, ring_size - tail);          /* 第一段（tail 到末尾） */
+    tail  = (head + ring_size - used) % ring_size;  /* 最旧数据位置 */
+    first = min(count, ring_size - tail);            /* 第一段：tail 到末尾 */
+    first = min(first, used);
 
     if (copy_to_user(ubuf, ring + tail, first)) {
         ret = -EFAULT;
         goto out;
     }
-    if (to_read > first) {                            /* 第二段（从头继续，环绕） */
-        if (copy_to_user(ubuf + first, ring, to_read - first)) {
-            ret = -EFAULT;
-            goto out;
+    done = first;
+
+    if (count > first) {                             /* 第二段：从头继续（环绕） */
+        size_t second = min(count - first, used - first);
+        if (second) {
+            if (copy_to_user(ubuf + first, ring, second)) {
+                ret = done;                          /* 已交付的部分照实算 */
+                goto out;
+            }
+            done += second;
         }
     }
 
-    used -= to_read;
-    ret = to_read;
+    used -= done;
+    ret = done;
 
 out:
     mutex_unlock(&rbuf_mutex);
+    if (done)
+        wake_up_interruptible(&rbuf_wq);   /* 腾出空间，唤醒等写的人 */
     return ret;
 }
 
-/* 写：写入写指针位置，返回实际写入字节数（空间不足时写满即止） */
+/*
+ * 写：满则阻塞等待（除非 O_NONBLOCK）。同样，部分写入时按实际写入量更新 head/used。
+ */
 static ssize_t rbuf_write(struct file *file, const char __user *ubuf, size_t count, loff_t *ppos)
 {
     ssize_t ret;
-    size_t to_write, first;
+    size_t first, done = 0;
+    bool nonblock = (file->f_flags & O_NONBLOCK);
 
     if (mutex_lock_interruptible(&rbuf_mutex))
         return -ERESTARTSYS;
 
-    to_write = min(count, ring_size - used);
-    if (to_write == 0) {
-        ret = 0;               /* 缓冲区满，写不下 */
-        goto out;
+    while (used == ring_size) {
+        mutex_unlock(&rbuf_mutex);
+        if (nonblock)
+            return -EAGAIN;
+        if (wait_event_interruptible(rbuf_wq, READ_ONCE(used) < ring_size))
+            return -ERESTARTSYS;
+        if (mutex_lock_interruptible(&rbuf_mutex))
+            return -ERESTARTSYS;
     }
 
-    first = min(to_write, ring_size - head);           /* 第一段（head 到末尾） */
+    first = min(count, ring_size - head);            /* 第一段：head 到末尾 */
+    first = min(first, ring_size - used);            /* 不能越界覆盖未读数据 */
 
     if (copy_from_user(ring + head, ubuf, first)) {
         ret = -EFAULT;
         goto out;
     }
-    if (to_write > first) {                            /* 第二段（从头继续，环绕） */
-        if (copy_from_user(ring, ubuf + first, to_write - first)) {
-            ret = -EFAULT;
-            goto out;
+    done = first;
+
+    if (count > first) {                             /* 第二段：从头继续（环绕） */
+        size_t second = min(count - first, ring_size - used - first);
+        if (second) {
+            if (copy_from_user(ring, ubuf + first, second)) {
+                ret = done;
+                goto out;
+            }
+            done += second;
         }
     }
 
-    head = (head + to_write) % ring_size;
-    used += to_write;
-    ret = to_write;
+    head = (head + done) % ring_size;
+    used += done;
+    ret = done;
 
 out:
     mutex_unlock(&rbuf_mutex);
+    if (done)
+        wake_up_interruptible(&rbuf_rq);   /* 有数据了，唤醒等读的人 */
     return ret;
+}
+
+static __poll_t rbuf_poll(struct file *file, poll_table *wait)
+{
+    __poll_t mask = 0;
+
+    mutex_lock(&rbuf_mutex);
+    poll_wait(file, &rbuf_rq, wait);    /* 数据到达时唤醒 */
+    poll_wait(file, &rbuf_wq, wait);    /* 空间释放时唤醒 */
+    if (used > 0)
+        mask |= EPOLLIN | EPOLLRDNORM;
+    if (used < ring_size)
+        mask |= EPOLLOUT | EPOLLWRNORM;
+    mutex_unlock(&rbuf_mutex);
+
+    return mask;
 }
 
 static long rbuf_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
     long ret = 0;
+    int val;
 
     switch (cmd) {
     case RBUF_GETSIZE:
@@ -125,14 +195,16 @@ static long rbuf_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     case RBUF_GETUSED:
         if (mutex_lock_interruptible(&rbuf_mutex))
             return -ERESTARTSYS;
-        ret = put_user((int)used, (int __user *)arg);
+        val = (int)used;
         mutex_unlock(&rbuf_mutex);
+        ret = put_user(val, (int __user *)arg);
         break;
     case RBUF_GETFREE:
         if (mutex_lock_interruptible(&rbuf_mutex))
             return -ERESTARTSYS;
-        ret = put_user((int)(ring_size - used), (int __user *)arg);
+        val = (int)(ring_size - used);
         mutex_unlock(&rbuf_mutex);
+        ret = put_user(val, (int __user *)arg);
         break;
     case RBUF_CLEAR:
         if (mutex_lock_interruptible(&rbuf_mutex))
@@ -140,6 +212,7 @@ static long rbuf_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         head = 0;
         used = 0;
         mutex_unlock(&rbuf_mutex);
+        wake_up_interruptible(&rbuf_wq);   /* 清空后空间全回来了 */
         pr_info("ringbuf: cleared\n");
         break;
     default:
@@ -154,6 +227,7 @@ static const struct file_operations rbuf_fops = {
     .release        = rbuf_release,
     .read           = rbuf_read,
     .write          = rbuf_write,
+    .poll           = rbuf_poll,
     .unlocked_ioctl = rbuf_ioctl,
 };
 
@@ -169,6 +243,8 @@ static int __init rbuf_init(void)
     head = 0;
     used = 0;
     mutex_init(&rbuf_mutex);
+    init_waitqueue_head(&rbuf_rq);
+    init_waitqueue_head(&rbuf_wq);
 
     dev_num = MKDEV(RBUF_MAJOR, 0);
     ret = register_chrdev_region(dev_num, 1, DEVICE_NAME);
@@ -197,7 +273,7 @@ static int __init rbuf_init(void)
         goto err_class_destroy;
     }
 
-    pr_info("ringbuf: registered /dev/%s (major=%d, size=%zu bytes)\n",
+    pr_info("ringbuf: registered /dev/%s (major=%d, size=%zu bytes, blocking+poll)\n",
             DEVICE_NAME, RBUF_MAJOR, ring_size);
     return 0;
 
@@ -226,4 +302,4 @@ module_exit(rbuf_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Ayran");
-MODULE_DESCRIPTION("4MB ring buffer character device");
+MODULE_DESCRIPTION("4MB ring buffer character device with blocking read and poll");

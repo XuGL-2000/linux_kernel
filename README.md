@@ -61,7 +61,20 @@ sudo insmod output/hello/hello.ko && sudo dmesg | grep hello && sudo rmmod hello
 | hello | 无设备节点 | `sudo dmesg \| grep hello` |
 | chardev | `/dev/hello`（major 120） | `./output/chardev/userapp` |
 | netlink | netlink proto 31 | `./output/netlink/netlink_user` |
-| ringbuf | `/dev/ringbuf`（4 MB） | `./output/ringbuf/ringtest` |
+| ringbuf | `/dev/ringbuf`（4 MB） | `./output/ringbuf/ringtest`（环绕）、`./output/ringbuf/ringpoll`（阻塞/poll） |
+
+## ringbuf 的 I/O 语义
+
+跟 `kfifo` / `pipe` 一致，不是"读空返回 0"的简化写法：
+
+| 场景 | 阻塞模式 | `O_NONBLOCK` |
+|---|---|---|
+| 空时 `read()` | 睡在 `rbuf_rq` 上，有数据被唤醒 | 立即返回 `-EAGAIN` |
+| 满时 `write()` | 睡在 `rbuf_wq` 上，腾出空间被唤醒 | 立即返回 `-EAGAIN` |
+| `poll()` | 有数据 `POLLIN`，有空间 `POLLOUT` | 同左 |
+
+> 踩过的坑：把"空读返回 0"改成阻塞后，`ringtest` 这种**单线程自己生产自己消费**的程序会
+> 死锁——写满时阻塞、又没人读。它现在用 `O_NONBLOCK` + 处理 `EAGAIN` 来轮转。
 
 ## Makefile 要点
 
