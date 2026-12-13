@@ -1,0 +1,30 @@
+# ---- 凭据：绝对不能进仓库 ----
+.ssh/
+.bash_history
+.wget-hsts
+.sudo_as_admin_successful
+
+# ---- 工具缓存与运行时（体积大、可重建）----
+.cache/
+.config/
+.local/
+.copilot/
+.dotnet/
+.vscode-server/
+
+# ---- 内核模块构建产物 ----
+*.ko
+*.o
+*.mod
+*.mod.c
+*.symvers
+*.order
+.*.cmd
+.tmp_versions/
+Module.symvers
+modules.order
+*.log
+
+# ---- 系统默认 dotfile ----
+.bash_logout
+.profile

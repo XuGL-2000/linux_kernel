@@ -1,0 +1,101 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <stdint.h>
+
+#define DEV   "/dev/ringbuf"
+#define CHUNK (64 * 1024)          /* 64KB 块 */
+#define TOTAL (8 * 1024 * 1024)    /* 写入 8MB，远超 4MB 容量，强制多次环绕 */
+
+#define RBUF_GETSIZE  _IOR('r', 1, int)
+#define RBUF_GETUSED  _IOR('r', 2, int)
+#define RBUF_GETFREE  _IOR('r', 3, int)
+#define RBUF_CLEAR    _IO('r', 4)
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+
+    int fd = open(DEV, O_RDWR);
+    if (fd < 0) {
+        perror("open /dev/ringbuf");
+        return 1;
+    }
+
+    int cap = -1;
+    ioctl(fd, RBUF_GETSIZE, &cap);
+    printf("[user] ring capacity = %d bytes (%d MB)\n", cap, cap / (1024 * 1024));
+
+    /* 1) 简单往返 */
+    const char *msg = "hello ring buffer";
+    write(fd, msg, strlen(msg));
+    char small[64] = {0};
+    int n = read(fd, small, sizeof(small) - 1);
+    printf("[user] roundtrip: '%s' (%d bytes)\n", small, n);
+
+    /* 2) 大数据环绕测试：写 8MB 递增字节序列，边写边读校验 */
+    uint8_t *wbuf = malloc(CHUNK);
+    uint8_t *rbuf = malloc(CHUNK);
+    uint32_t seq = 0;       /* 下一个要写入的字节值 */
+    uint32_t expect = 0;    /* 下一个期望读到的字节值 */
+    size_t written = 0, read_total = 0;
+
+    while (written < TOTAL) {
+        size_t i;
+        for (i = 0; i < CHUNK; i++)
+            wbuf[i] = (uint8_t)((seq + i) & 0xFF);
+
+        ssize_t wn = write(fd, wbuf, CHUNK);
+        if (wn > 0) {
+            seq += wn;
+            written += wn;
+            continue;
+        }
+        if (wn < 0) {
+            perror("write");
+            return 1;
+        }
+        /* wn == 0：缓冲区满，读出一段腾空间 */
+        ssize_t rn = read(fd, rbuf, CHUNK);
+        if (rn <= 0) {
+            perror("read");
+            return 1;
+        }
+        for (i = 0; i < (size_t)rn; i++) {
+            if (rbuf[i] != (uint8_t)(expect & 0xFF)) {
+                printf("[user] MISMATCH at byte %zu: got %u, expected %u\n",
+                       read_total + i, rbuf[i], (unsigned)(expect & 0xFF));
+                return 1;
+            }
+            expect++;
+        }
+        read_total += rn;
+    }
+
+    /* 3) 排空剩余数据并校验 */
+    for (;;) {
+        ssize_t rn = read(fd, rbuf, CHUNK);
+        if (rn <= 0)
+            break;
+        size_t i;
+        for (i = 0; i < (size_t)rn; i++) {
+            if (rbuf[i] != (uint8_t)(expect & 0xFF)) {
+                printf("[user] MISMATCH at byte %zu (drain)\n", read_total + i);
+                return 1;
+            }
+            expect++;
+        }
+        read_total += rn;
+    }
+
+    printf("[user] written=%zu read=%zu bytes, VERIFY OK (data intact across wrap)\n",
+           written, read_total);
+
+    free(wbuf);
+    free(rbuf);
+    close(fd);
+    return 0;
+}
